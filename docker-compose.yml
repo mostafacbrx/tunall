@@ -1,0 +1,83 @@
+# version is obsolete in Docker Compose v2
+
+# Smite Panel - Main docker-compose file
+# Usage: docker compose up -d
+# Or: docker compose -f docker/docker-compose.yml up -d
+
+services:
+  smite-panel:
+    image: ghcr.io/zzedix/smite-panel:${SMITE_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: panel/Dockerfile
+    container_name: smite-panel
+    # Always use host networking so panel can reach nodes on host network
+    # Nginx can still proxy to localhost:8000 when HTTPS is enabled
+    network_mode: host
+    volumes:
+      - ./panel/data:/app/data
+      - ./panel/certs:/app/certs
+      # Frontend is now built into the image, no need to mount
+    env_file:
+      - .env
+    environment:
+      - PANEL_PORT=${PANEL_PORT:-8000}
+      - PANEL_HOST=${PANEL_HOST:-0.0.0.0}
+      - DB_TYPE=${DB_TYPE:-sqlite}
+      - DB_PATH=${DB_PATH:-./data/smite.db}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Nginx reverse proxy with SSL (only when domain is configured)
+  nginx:
+    image: nginx:alpine
+    container_name: smite-nginx
+    # Use host networking so nginx can access panel on localhost:8000
+    network_mode: host
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    command: >
+      sh -c "
+      rm -f /etc/nginx/conf.d/default.conf.bak 2>/dev/null || true &&
+      nginx -g 'daemon off;'
+      "
+    depends_on:
+      - smite-panel
+    restart: unless-stopped
+    profiles:
+      - https
+
+  # Optional: Separate frontend service (if not served by panel)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: smite-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - smite-panel
+    restart: unless-stopped
+    networks:
+      - smite-network
+    profiles:
+      - frontend
+
+networks:
+  smite-network:
+    driver: bridge
+    name: smite-network
+
+volumes:
+  panel-data:
+    driver: local
+  panel-certs:
+    driver: local
+
